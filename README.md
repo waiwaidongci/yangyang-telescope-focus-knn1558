@@ -62,9 +62,29 @@ curl --fail http://127.0.0.1:18277/api/auth/login \
 
 调优字段为 `neighbors`。可查阅 `backend/src/domain/algorithm.py` 中的拟合、指标和导出字段。`fixture.py` 固定模拟数据随机种子，作业保存输入哈希及算法参数。演示数据用于验证代码和交接流程，门槛为该模拟团队的验收设置。
 
+## 跨镜筒零位转借（备用镜筒交接规则）
+
+原镜获批的近邻预置可借给备用镜筒，口径固化在 `backend/src/domain/transfer.py`（纯领域逻辑，不依赖数据库）：
+
+- 原发布中 `review=True` 的测况照旧完整复扫，不进入转借（与 `handoff.review_ids` 同源）。
+- 同星同测况的成对实扫拟合常数零位差 `Δ(X→Y)=mean(focus_Y-focus_X)`；每对镜筒用预留样本验算，`MAE > 24` 步则该段弃用。门槛常量 `transfer.STEP_LIMIT` 直接取自 `domain/decision.RULE.threshold`，与放行门槛同源。
+- 直借 `p_B=rint(p_A+Δ(A→B))` 优先；直借不可用才经第三台 C 中继 `p_B=rint(p_A+Δ(A→C)+Δ(C→B))`。两路整数刻度差 `> 24` 步，或两路均无合格段时：未开拍单改真实扫焦，已开拍单照原单刻度验收。
+- 补标定与开拍并发按账本入账序号裁决（`TransferLedger`）；标定以幂等键去重，同键同载荷重试只回读、不重复生效，同键异载荷报 `CalibrationKeyConflict`。
+
+确定性场景包 `backend/src/domain/transfer_fixture.py` 以仓库自带 `field-scopes-focus-31.csv` 的真实发布表（180 行种子 758，默认 neighbors=5，holdout MAE≈8.885，30 条发布中 25 条 review、5 条 routine）为原镜底账，构造 A/B/C 三镜筒成对扫描与入账时序。运行：
+
+```bash
+cd backend
+/opt/solo2611/python/bin/python -m pytest tests/test_transfer.py -q
+/opt/solo2611/python/bin/python scripts/barrel_transfer_readback.py
+```
+
+脚本自跑测试并生成 `backend/reports/barrel-transfer/`：`barrel-transfer-readback.md`（换算路径与逐单处置依据回读）、`barrel-transfer-report.json`、`order-dispositions.csv` 与 `paired-scans/*.csv`。真实成对实扫按 `PairScan` 列整理为 CSV 后用 `transfer.read_pair_csv` 接入，裁决逻辑不变。
+
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
+- `backend/src/domain/` 定义观测、算法、复核门槛、样本与跨镜筒转借裁决（`transfer.py`、`transfer_fixture.py`）。
+- `backend/tests/test_transfer.py` 以精确数值锁定转借闸门、路径优先/冲突分流、入账顺序与重试幂等。
 - `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
